@@ -476,3 +476,12 @@ body{font-size:17px;line-height:1.6}
 @media(max-width:760px){.topic-dl div{grid-template-columns:1fr}}
 
 .episode-list a:target{background:var(--soft);box-shadow:inset 3px 0 var(--blue);padding-inline:12px}
+
+/* Keep navigation, contact text and embedded post fallbacks within narrow screens. */
+.hero-actions{flex-wrap:wrap}
+@media(max-width:400px){
+  .hero-actions{row-gap:8px}
+  .hero-actions .button-text{margin-left:0;padding-inline:2px}
+  .page-hero h1{font-size:clamp(32px,10.8vw,43px);line-height:1.08;overflow-wrap:anywhere}
+  .instagram-media{min-width:0!important;max-width:100%!important}
+}
