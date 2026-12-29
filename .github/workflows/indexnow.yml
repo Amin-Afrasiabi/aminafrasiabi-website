@@ -24,7 +24,7 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
         run: |
-          python3 - <<'PY'
+          python3 -u - <<'PY'
           import json, os, re, subprocess, time
           from pathlib import Path
           from urllib.request import Request, urlopen
@@ -32,7 +32,7 @@ jobs:
           from xml.etree import ElementTree as ET
 
           root = "https://aminafrasiabi.com/"
-          key = Path("f82a2368b6d468e7b88191b03938e7b3.txt").stem
+          key = "f82a2368b6d468e7b88191b03938e7b3"
           assert Path(key + ".txt").read_text().strip() == key
           def git(*args):
               return subprocess.check_output(["git", *args])
@@ -55,7 +55,7 @@ jobs:
           if not base:
               base = "HEAD^"
           # On first installation catch up only the recently edited website pages.
-          if not git("ls-tree", "--name-only", base, ".github/workflows/indexnow.yml"):
+          if base == "f4a76ec19116c96a10b5949958208c4ae84e3640" or not git("ls-tree", "--name-only", base, ".github/workflows/indexnow.yml"):
               base = "9b6973c00638514f90a893adbb8b49f5c00180b0"
           previous = pages(git("show", base + ":sitemap.xml"))
           xml = Path("sitemap.xml").read_bytes()
@@ -73,6 +73,43 @@ jobs:
                       raise ValueError("Unexpected redirect from " + url)
                   return response.read()
 
+          from html.parser import HTMLParser
+          class Page(HTMLParser):
+              def __init__(self, raw):
+                  super().__init__()
+                  self.parts, self.links, self.skip = [], [], None
+                  self.feed(raw.decode("utf-8-sig"))
+                  self.close()
+              def handle_starttag(self, tag, attrs):
+                  attrs = dict(attrs)
+                  if self.skip:
+                      return
+                  if tag in ("script","style","noscript"):
+                      self.skip = tag
+                  href = attrs.get("href") or ""
+                  if tag == "a" and href.startswith(("mailto:", "/cdn-cgi/l/email-protection")):
+                      self.skip = tag
+                  elif tag in ("a","link") and href and not href.startswith("/cdn-cgi/"):
+                      self.links.append(href)
+                  if tag == "meta" and attrs.get("name") == "description":
+                      self.parts.append(attrs.get("content",""))
+              def handle_endtag(self, tag):
+                  if self.skip == tag:
+                      self.skip = None
+              def handle_data(self, data):
+                  if not self.skip:
+                      self.parts.extend(data.split())
+
+          def matches(live, source, url):
+              if source.strip() == live.strip():
+                  return True
+              actual, target = Page(live), Page(source)
+              if actual.parts == target.parts and actual.links == target.links and target.parts:
+                  return True
+              print("Waiting for matching text and links:", url, len(actual.parts), len(target.parts),
+                    len(actual.links), len(target.links))
+              return False
+
           def deployed(url):
               if url not in current:
                   try:
@@ -85,13 +122,16 @@ jobs:
               live = get(url)
               if re.search(br'<meta\b[^>]*\bnoindex\b', live, re.I):
                   raise ValueError("Noindex page: " + url)
-              return live.strip() == Path(current[url]).read_bytes().strip()
+              return matches(live, Path(current[url]).read_bytes(), url)
 
           pending = set(urls)
-          for attempt in range(18):
+          for attempt in range(12):
               try:
-                  if (get(root + key + ".txt").decode().strip() == key
-                          and get(root + "sitemap.xml").strip() == xml.strip()):
+                  if get(root + key + ".txt").decode("utf-8-sig").strip() != key:
+                      print("Waiting for IndexNow file")
+                  elif pages(get(root + "sitemap.xml")) != current:
+                      print("Waiting for sitemap")
+                  else:
                       for url in sorted(pending):
                           if deployed(url):
                               pending.remove(url)
@@ -99,7 +139,7 @@ jobs:
                           break
               except OSError as err:
                   print("Waiting for publication:", err)
-              time.sleep(10)
+              time.sleep(8)
           else:
               raise SystemExit("Live deployment not confirmed: " + str(sorted(pending)))
 
