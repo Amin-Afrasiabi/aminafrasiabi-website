@@ -1,0 +1,116 @@
+name: Notify IndexNow after publication
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**/index.html'
+      - 'index.html'
+      - 'sitemap.xml'
+      - '.github/workflows/indexnow.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  notify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify live pages and submit changed URLs
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, time
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError
+          from xml.etree import ElementTree as ET
+
+          root = "https://aminafrasiabi.com/"
+          key = Path("f82a2368b6d468e7b88191b03938e7b3.txt").stem
+          assert Path(key + ".txt").read_text().strip() == key
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          def pages(xml):
+              result = {}
+              for element in ET.fromstring(xml).findall("{*}url/{*}loc"):
+                  url = element.text.strip()
+                  if not url.startswith(root):
+                      raise ValueError("Unexpected host in sitemap")
+                  path = url[len(root):]
+                  if not re.fullmatch(r"(?:[a-zA-Z0-9_-]+/)*", path):
+                      raise ValueError("Expected directory URL in sitemap: " + url)
+                  result[url] = path + "index.html"
+              if not result:
+                  raise ValueError("Empty sitemap")
+              return result
+
+          base = os.environ["BEFORE"]
+          if not base:
+              base = "HEAD^"
+          # On first installation catch up only the recently edited website pages.
+          if not git("ls-tree", "--name-only", base, ".github/workflows/indexnow.yml"):
+              base = "9b6973c00638514f90a893adbb8b49f5c00180b0"
+          previous = pages(git("show", base + ":sitemap.xml"))
+          xml = Path("sitemap.xml").read_bytes()
+          current = pages(xml)
+          changed = set(git("diff", "--name-only", "-z", base, "HEAD").decode().split("\0"))
+          urls = sorted({url for url, file in current.items() if file in changed or url not in previous}
+                        | (previous.keys() - current.keys()))
+          if not urls:
+              print("No changed sitemap pages.")
+              raise SystemExit(0)
+
+          def get(url):
+              with urlopen(Request(url, headers={"User-Agent":"SiteDeployCheck/1.0", "Cache-Control":"no-cache"}),timeout=12) as response:
+                  if response.geturl() != url:
+                      raise ValueError("Unexpected redirect from " + url)
+                  return response.read()
+
+          def deployed(url):
+              if url not in current:
+                  try:
+                      get(url)
+                  except HTTPError as err:
+                      return err.code in (404,410)
+                  except ValueError:
+                      return True  # A redirect replaces a removed URL.
+                  return False
+              live = get(url)
+              if re.search(br'<meta\b[^>]*\bnoindex\b', live, re.I):
+                  raise ValueError("Noindex page: " + url)
+              return live.strip() == Path(current[url]).read_bytes().strip()
+
+          pending = set(urls)
+          for attempt in range(18):
+              try:
+                  if (get(root + key + ".txt").decode().strip() == key
+                          and get(root + "sitemap.xml").strip() == xml.strip()):
+                      for url in sorted(pending):
+                          if deployed(url):
+                              pending.remove(url)
+                      if not pending:
+                          break
+              except OSError as err:
+                  print("Waiting for publication:", err)
+              time.sleep(10)
+          else:
+              raise SystemExit("Live deployment not confirmed: " + str(sorted(pending)))
+
+          payload = json.dumps({"host":"aminafrasiabi.com","key":key,"urlList":urls}).encode()
+          req = Request("https://api.indexnow.org/indexnow", data=payload,
+                        headers={"Content-Type":"application/json; charset=utf-8"})
+          with urlopen(req, timeout=35) as res:
+              if res.status not in (200,202):
+                  raise SystemExit("Unexpected IndexNow response: " + str(res.status))
+              result = f"IndexNow HTTP {res.status} for {len(urls)} URL(s)"
+              print(result, *urls, sep="\n")
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as report:
+                  print(result, "", *["- "+u for u in urls], sep="\n", file=report)
+          PY
